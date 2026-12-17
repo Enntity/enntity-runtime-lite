@@ -49,11 +49,11 @@ async function handle({ id, method, params = {} }) {
     }
     return reply({
       protocolVersion: 1,
-      agentInfo: { name: 'enntity-runtime-lite', version: '0.4.0' },
+      agentInfo: { name: 'enntity-runtime-lite', version: '0.4.1' },
       _meta: {
         'enntity/entityName': presentation.name,
         'enntity/entityId': presentation.avatar,
-        'enntity/runtimeRelease': 'lite-0.4.0',
+        'enntity/runtimeRelease': 'lite-0.4.1',
         'enntity/clientApi': {
           version: 1,
           features: {

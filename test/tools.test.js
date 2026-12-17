@@ -287,21 +287,27 @@ test('streamed live voice label is silent and does not bypass tool filtering', a
 })
 
 test('an image edit needs a structured call, the displayed reference and confirmation', async () => {
-  for (const mode of ['promise', 'missing', 'valid']) {
+  for (const mode of ['promise', 'missing', 'valid', 'retry']) {
     const host = new ToolHost({ images: true, space: {} })
     host.summary = { files: ['image.png'] }
     host.displayed = true
     let started = false
     host.start = () => { started = true }
+    let rounds = 0
     let called = false
     const events = []
     const model = {
       complete: async (messages, tools, signal, say, options, prepare) => {
+        rounds++
+        assert.deepEqual(tools.map(t => t.function.name), ['generate_image'])
+        assert.deepEqual(tools[0].function.parameters.required, ['prompt', 'reference'])
+        assert.deepEqual(tools[0].function.parameters.properties.reference.enum, ['image.png'])
         say('On it.')
+        if (mode === 'retry' && rounds === 1) return []
         if (called || mode === 'promise') return []
         called = true
         prepare('generate_image')
-        const args = { prompt: 'Add a hat.', reference: mode === 'valid' ? 'image.png' : undefined }
+        const args = { prompt: 'Add a hat.', reference: mode === 'missing' ? undefined : 'image.png' }
         return [{ function: { name: 'generate_image', arguments: JSON.stringify(args) } }]
       },
     }
@@ -313,11 +319,30 @@ test('an image edit needs a structured call, the displayed reference and confirm
     assert.equal(started, false)
     confirm()
     await pending
-    assert.equal(started, mode === 'valid')
+    assert.equal(started, mode === 'valid' || mode === 'retry')
+    assert.equal(rounds, mode === 'valid' ? 1 : 2)
+    assert.deepEqual(host.schemas('draw').find(t => t.function.name === 'generate_image').function.parameters.required, ['prompt'])
     const words = events.map(e => e.text || '').join('')
     assert.doesNotMatch(words, /On it/)
     assert.equal(words.includes('couldn’t start'), !started)
     if (started) assert.equal(events[0].toolOpening, 'generate_image')
+    agent.memory.close()
+  }
+})
+
+test('an unavailable edit cannot silently fall back to sampling the original image', async () => {
+  for (const [file, displayed, job] of [['image.png', true], ['edit.png', false], ['edit.png', true, {}]]) {
+    const host = new ToolHost({ images: true, space: {} })
+    host.summary = { files: [file] }
+    host.displayed = displayed
+    host.job = job
+    const agent = new Agent({ host, display: true, model: { complete: () => assert.fail('stale sample') } })
+    const text = 'Use Python to sample the edited picture and show the palette.'
+    const events = []
+    await agent.turn({ text, emit: e => events.push(e) })
+    assert.match(events[0].text, /don’t have the edited image/)
+    assert.equal(agent.history.length, 2)
+    assert.equal(events.some(e => e.tool), false)
     agent.memory.close()
   }
 })
@@ -338,12 +363,14 @@ test('sampled palettes use only command output and suppress intermediate tool na
       },
     })
     host.summary = { files: ['edit.png'] }
+    host.displayed = true
     let step = 0
     const model = {
       complete: async (messages, tools, signal, say, options, prepare) => {
         assert.ok(tools.every(t => t.function.name !== 'generate_image'))
         const call = (name, args) => [{ function: { name, arguments: JSON.stringify(args) } }]
         if (!step++) {
+          assert.match(messages.at(-1).content, /Use the displayed file "edit.png"/)
           assert.match(messages.at(-1).content, /one short Python command.*actual pixel.*Print all matches together/)
           prepare('workspace_shell')
           say('Extracting now.')

@@ -6,6 +6,24 @@ import { execute, schemas } from './tools.js'
 
 export { Memory, LocalModel }
 
+// Give the decoder one valid target for an explicit edit. The host still
+// verifies the reference after the caller's turn has been confirmed.
+function editSchema({ type, function: fn }, image) {
+  const parameters = fn.parameters
+  return {
+    type,
+    function: {
+      ...fn,
+      description: 'Edit the displayed image. Describe the requested changes in prompt.',
+      parameters: {
+        ...parameters,
+        properties: { ...parameters.properties, reference: { type: 'string', enum: [image] } },
+        required: ['prompt', 'reference'],
+      },
+    },
+  }
+}
+
 const style = (casual, autonomic) =>
   [
     ...(casual
@@ -134,6 +152,10 @@ export class Agent {
       const user = { role: 'user', content: text }
       let motion
       let answer = ''
+      const recordTurn = () => {
+        this.history.push(user, { role: 'assistant', content: answer })
+        if (this.history.length > 24) this.history.splice(0, 8)
+      }
       const speak = (value, toolOpening = '') => {
         deadline.throwIfAborted()
         if (!value) return
@@ -180,12 +202,20 @@ export class Agent {
         const pendingResult = this.host?.awaiting
         const project = /\b(python|shell|code|script|workspace|terminal|command|node|git|csv|pdf)\b/i.test(text)
           && !!this.host?.schemas(text, false).some((t) => t.function.name === 'workspace_shell')
-        const paletteRequest = project && this.display && /\b(python|code|script)\b/i.test(text)
+        const wantsPalette = (project || this.host?.job) && this.display && /\b(python|code|script)\b/i.test(text)
           && /\b(image|poster|photo|picture|sample|extract|dominant)\b/i.test(text)
           && /\b(show|display|put up)\b/i.test(text) && /\b(swatches|palette|colou?rs)\b/i.test(text)
         const image = this.host?.summary?.files?.[0]
-        // Limit this hint to explicit edits of a known project image. The
-        // model must still return a structured call and pass the commit gate.
+        // Never silently substitute the original for a missing edit.
+        if (wantsPalette && /\bedited (?:image|poster|photo|picture)\b/i.test(text)
+          && (image !== 'edit.png' || !this.host.displayed || this.host.job)) {
+          speak('I don’t have the edited image on screen yet.')
+          emit({ speechComplete: true })
+          await commit()
+          recordTurn()
+          return
+        }
+        const paletteRequest = project && wantsPalette
         const editing = !project && this.host?.displayed && /^(?:image|edit)\.png$/.test(image)
           && /^(?:(?:can|could|would) you )?(?:please )?edit (?:the|that|this) (?:image|poster|picture|photo)\b/i.test(text.trim())
           && this.host.schemas(text).some(t => t.function.name === 'generate_image')
@@ -202,6 +232,8 @@ export class Agent {
           project && 'Project tools run in the current directory with Python, Pillow and matplotlib. Use the actual file paths from the last result. Call tools silently. Only describe the final result after the requested action succeeds.',
           // Only the latest successful sample can back a display. Sampling one
           // shade per round loses earlier matches and can exhaust the turn.
+          paletteRequest && /^(?:image|edit)\.png$/.test(image) && this.host.displayed &&
+            /\b(that|this|edited|existing)\b/i.test(text) && `Use the displayed file "${image}" for this sample.`,
           paletteRequest && 'If asked to sample a picture, use workspace_shell to print the colors as #RRGGBB. ' +
             'For named colors use one short Python command. For each requested shade, find the actual pixel nearest its target RGB in a grid of original pixels by squared distance. ' +
             'Print all matches together. Immediately call show_palette with those exact hex values. Shell output is private until you display it. ' +
@@ -221,8 +253,10 @@ export class Agent {
         steps: for (let round = 0; round < rounds; round++) {
           const available = [...this.tools, ...(this.host?.schemas(text, discover) || [])]
           // A request to sample an existing asset never needs a new image.
-          const eligible = paletteRequest && image && /\b(that|this|edited|existing)\b/i.test(text)
-            ? available.filter(t => t.function.name !== 'generate_image') : available
+          const eligible = editing
+            ? available.filter(t => t.function.name === 'generate_image').map(t => editSchema(t, image))
+            : paletteRequest && image && /\b(that|this|edited|existing)\b/i.test(text)
+              ? available.filter(t => t.function.name !== 'generate_image') : available
           const tools =
             round < rounds - 1 && budget
               ? eligible.filter(
@@ -234,11 +268,11 @@ export class Agent {
           // of speech. Ordinary conversational tokens still stream immediately.
           let pendingSpeech = ''
           const collect = (value) => { pendingSpeech += value }
-          const direct = round === 0 && this.host?.redraw?.(text)
+          const direct = !editing && round === 0 && this.host?.redraw?.(text)
           // Let a draft prepare just the opening line during argument decoding.
           // Execution, history and caller-visible playback still require commit.
           const prepare = (name) => {
-            if (!this.host || round !== 0 || answer.trim() || !tools.some((t) => t.function.name === name))
+            if (!this.host || round > (editing ? 1 : 0) || answer.trim() || !tools.some((t) => t.function.name === name))
               return
             const lines = new Map([
               ['workspace_shell', ['Let me try that.', 'Give me a second.', 'Let me see.']],
@@ -261,10 +295,17 @@ export class Agent {
                 tools,
                 deadline,
                 this.host ? speechFilter(tools, project || editing ? collect : speak) : speak,
-                project ? { max_tokens: 640, temperature: 0.35 } : {},
+                project ? { max_tokens: 640, temperature: 0.35 } : editing ? { temperature: 0.15 } : {},
                 prepare,
               )
           if (editing && !calls.length) {
+            // A spoken promise does no work. Spend one existing round on a
+            // structured retry, never replay an action that already started.
+            if (round === 0 && tools.length) {
+              deadline.throwIfAborted()
+              messages.push({ role: 'user', content: `No edit was started. Return only a generate_image tool call with reference "${image}" for the requested changes.` })
+              continue
+            }
             speak((answer ? ' ' : '') + 'I couldn’t start that edit.')
           } else if (project && !calls.length) {
             let final = pendingSpeech.trim()
@@ -349,8 +390,7 @@ export class Agent {
         emit({ action: { action: 'gesture', name: motion } })
       }
       this.lastGesture = motion
-      this.history.push(user, { role: 'assistant', content: answer })
-      if (this.history.length > 24) this.history.splice(0, 8)
+      recordTurn()
     } finally {
       this.busy = false
     }
