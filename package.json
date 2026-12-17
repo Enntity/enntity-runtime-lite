@@ -1,0 +1,23 @@
+{
+  "name": "@enntity/runtime-lite",
+  "version": "0.4.0",
+  "description": "Turn-driven voice agent with local tools, opt-in memory and an ACP stdio interface",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "exports": "./src/agent.js",
+  "bin": {
+    "enntity-lite": "./src/cli.js"
+  },
+  "files": [
+    "src",
+    "sandbox",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "Apache-2.0"
+}
