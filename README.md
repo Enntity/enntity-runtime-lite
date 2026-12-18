@@ -8,6 +8,8 @@ A small, local voice agent for a user-initiated conversation. Lite speaks a subs
 
 This preview ships the versioned call contract and turn helpers in `packages/runtime-core`. The standalone command needs no other repository. For SparkLive, the trusted launcher supplies an owner-only `ENNTITY_CALL_BINDING` file for the registered character. A missing or incompatible credential fails before a caller notebook opens. Only explicit notes may outlive the session. Use a separate deployment account with no access to another runtime's data.
 
+Version 0.2.0 also shares the streaming chat reader, HTTP deadlines, web gateway requests, image generation and edit formats, function discovery, argument checks, attachment descriptions and child process output collection. The host selects the route, grants, catalog and limits. The process helper receives a child that the host has already authorized and started. It cannot choose a command or mount a workspace.
+
 Edit the core here. Run `node scripts/sync-core.mjs --write`, then `node scripts/sync-core.mjs --check` and `node --test`. Pass downstream checkout directories to update or check their snapshots. The updater copies public package files and the schema in one direction. Review and release the consuming snapshots together.
 
 ## Quick start

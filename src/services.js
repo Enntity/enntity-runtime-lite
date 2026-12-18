@@ -1,3 +1,5 @@
+import { webUrl, searchError } from '../packages/runtime-core/tools.js'
+import { deadline, imageRequest, inlineImage, mediaRequest, post, webRequest } from '../packages/runtime-core/providers.js'
 import { setTimeout as pause } from 'node:timers/promises'
 import { readPublic, searchPublic } from './public-web.js'
 import { readFileSync } from 'node:fs'
@@ -26,9 +28,8 @@ for (const [ip, bits] of [
   blocked.addSubnet(ip, bits, isIP(ip) === 6 ? 'ipv6' : 'ipv4')
 
 export async function publicUrl(value, resolve = lookup) {
-  const url = new URL(value)
+  const url = webUrl(value)
   if (
-    !['http:', 'https:'].includes(url.protocol) ||
     url.username ||
     url.password ||
     url.port ||
@@ -42,30 +43,12 @@ export async function publicUrl(value, resolve = lookup) {
   return url.href
 }
 
-async function request(url, body, signal, key, limit = 1500000, timeout = 20000) {
-  const headers = body instanceof FormData ? {} : { 'content-type': 'application/json' }
-  if (key) headers.authorization = 'Bearer ' + key
-  const response = await fetch(url, {
-    method: 'POST',
-    redirect: 'error',
-    headers,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
-    body: body instanceof FormData ? body : JSON.stringify(body),
+async function gateway(endpoint, body, signal, key, timeoutMs) {
+  const { response, payload } = await webRequest(endpoint, body, {
+    key, signal, timeoutMs, maxBytes: 1500000, redirect: 'error',
   })
-  if (!response.ok) {
-    await response.body?.cancel()
-    throw Error('Provider returned ' + response.status)
-  }
-  const pieces = []
-  let n = 0
-  for await (const chunk of response.body) {
-    if ((n += chunk.length) > limit) throw Error('Response too large')
-    pieces.push(chunk)
-  }
-  const bytes = Buffer.concat(pieces)
-  return /^(audio|video|image)\//.test(response.headers.get('content-type') || '')
-    ? bytes
-    : JSON.parse(bytes.toString())
+  if (!response.ok) throw Error('Provider returned ' + response.status)
+  return payload
 }
 
 export class Services {
@@ -80,13 +63,14 @@ export class Services {
     this.engine = engine
   }
   async search(query, signal) {
+    const invalid = searchError({ q: query })
+    if (invalid) throw Error(invalid)
     if (!this.web) return searchPublic(query, signal)
-    const result = await request(
+    const result = await gateway(
       this.web + '/web/search',
       { q: query.slice(0, 350), num: 6, safe: 'active' },
       signal,
       this.key,
-      1500000,
       8500,
     ).catch(() => null)
     if (!result?.value?.length) throw Error('Search unavailable')
@@ -101,7 +85,7 @@ export class Services {
     // HTTPS read only for slow public pages. Neither route forwards gateway keys.
     const local = new AbortController()
     const lane = AbortSignal.any([signal, local.signal])
-    const provider = request(this.web + '/web/read', { url: checked }, lane, this.key, 1500000, 9500).then(
+    const provider = gateway(this.web + '/web/read', { url: checked }, lane, this.key, 9500).then(
       (r) => {
         const text = r.value?.[0]?.content
         if (!text?.trim()) throw Error('Page unavailable')
@@ -118,24 +102,16 @@ export class Services {
     }
   }
   async image(prompt, reference, signal) {
-    const body = {
-      model: 'qwen-image-2.1-turbo',
-      prompt,
-      size: '512x512',
-      n: 1,
-      response_format: 'b64_json',
-    }
-    if (reference) body.image_b64 = reference.toString('base64')
-    const r = await request(
-      this.engine + '/images/' + (reference ? 'edits' : 'generations'),
-      body,
-      signal,
-      null,
-      12000000,
-      90000,
-    )
-    const bytes = Buffer.isBuffer(r) ? r : Buffer.from(r.data?.[0]?.b64_json ?? r.image_b64 ?? '', 'base64')
-    if (bytes.length < 100) throw Error('No generated image')
+    const { path, body } = imageRequest({
+      model: 'qwen-image-2.1-turbo', prompt, size: '512x512', count: 1,
+      references: reference ? [{ data: reference }] : [], transport: 'image_b64',
+    })
+    const { response, data } = await mediaRequest(this.engine + path, post(body, {
+      redirect: 'error', signal: deadline(signal, 90000),
+    }), { maxBytes: 12000000 })
+    const bytes = response.headers.get('content-type')?.startsWith('image/')
+      ? data : inlineImage(JSON.parse(data.toString()))?.data
+    if (!bytes || bytes.length < 100) throw Error('No generated image')
     return bytes
   }
 }

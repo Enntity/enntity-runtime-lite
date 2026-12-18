@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const source = fileURLToPath(new URL('../packages/runtime-core/', import.meta.url))
 const [mode, ...roots] = process.argv.slice(2)
 if (!['--check', '--write'].includes(mode)) throw new Error('Use --check or --write [consumer directories]')
-const files = ['LICENSE', 'package.json', 'call.js', 'contract.json', 'turn.js']
+const files = ['LICENSE', 'package.json', 'call.js', 'contract.json', 'turn.js', 'providers.js', 'tools.js']
 const hash = data => createHash('sha256').update(data).digest('hex')
 const contents = Object.fromEntries(files.map(name => [name, readFileSync(join(source, name))]))
 const { name, version } = JSON.parse(contents['package.json'])
