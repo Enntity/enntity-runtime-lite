@@ -2,7 +2,13 @@
 
 A small, local voice agent for a user-initiated conversation. Lite speaks a subset of the Agent Client Protocol (ACP) over stdio. It follows the Runtime pattern of a model requesting tools, receiving their results and continuing the answer. This is a standalone implementation with no dependency on the full Runtime or an entity's private state.
 
-**Status** · 0.4.1 preview for a trusted single-user host. Node.js 22.13 or later with built-in SQLite. The Node runtime uses built-ins. Optional workspace tools use a separate container. Model, speech recognition, voice and video are supplied separately.
+**Status** · 0.5.0-rc.1 preview for a trusted single-user host. Node.js 22.13 or later with built-in SQLite. The Node runtime uses built-ins. Optional workspace tools use a separate container. Model, speech recognition, voice and video are supplied separately.
+
+## Registered calls and shared core
+
+This preview ships the versioned call contract and turn helpers in `packages/runtime-core`. The standalone command needs no other repository. For SparkLive, the trusted launcher supplies an owner-only `ENNTITY_CALL_BINDING` file for the registered character. A missing or incompatible credential fails before a caller notebook opens. Only explicit notes may outlive the session. Use a separate deployment account with no access to another runtime's data.
+
+Edit the core here. Run `node scripts/sync-core.mjs --write`, then `node scripts/sync-core.mjs --check` and `node --test`. Pass downstream checkout directories to update or check their snapshots. The updater copies public package files and the schema in one direction. Review and release the consuming snapshots together.
 
 ## Quick start
 

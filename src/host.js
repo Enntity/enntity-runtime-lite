@@ -1,3 +1,4 @@
+import { jobScope } from '../packages/runtime-core/turn.js'
 import { randomUUID } from 'node:crypto'
 import { Workspace, run } from './workspace.js'
 import { Services, publicUrl } from './services.js'
@@ -363,12 +364,9 @@ export class ToolHost {
   }
   start(name, args, caller) {
     this.displayed = false
-    const ctrl = new AbortController()
-    const signal = AbortSignal.any([
-      ctrl.signal,
-      AbortSignal.timeout(name === 'generate_image' ? 95000 : 55000),
-      this.controller.signal,
-    ])
+    const { controller: ctrl, signal, dispose } = jobScope(
+      name === 'generate_image' ? 95000 : 55000, this.controller.signal,
+    )
     const id = randomUUID()
     const job = (this.job = { ctrl, id })
     const progress = (label, count) => {
@@ -425,6 +423,7 @@ export class ToolHost {
         }
       })
       .finally(() => {
+        dispose()
         if (this.job === job) this.job = null
       })
   }

@@ -1,0 +1,9 @@
+{
+  "name": "@enntity/runtime-core",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": { ".": "./turn.js", "./call": "./call.js", "./contract": "./contract.json" },
+  "files": ["call.js", "contract.json", "turn.js"],
+  "engines": { "node": ">=22.13" }
+}
