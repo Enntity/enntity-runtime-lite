@@ -1,3 +1,5 @@
+import { chatEvents, post } from '../packages/runtime-core/providers.js'
+import { mergeToolDelta, toolMessages } from '../packages/runtime-core/turn.js'
 // OpenAI-compatible streaming endpoint. The host chooses the loopback server at startup.
 export class LocalModel {
   constructor(base = 'http://127.0.0.1:8791/v1', model = 'default') {
@@ -16,24 +18,17 @@ export class LocalModel {
   }
 
   async post(route, messages, tools, signal, options) {
-    const response = await fetch(this.base + '/chat/' + route, {
-      method: 'POST',
-      signal,
-      redirect: 'error',
-      headers: {
-        'content-type': 'application/json',
-        'x-lloom-request-class': 'foreground',
-        'x-sparklive-bank': '0',
-      },
-      body: JSON.stringify({
-        model: this.model,
-        messages,
-        ...(tools.length ? { tools } : {}),
-        reasoning_effort: 'off',
-        skip_thinking: true,
-        ...options,
-      }),
-    })
+    const response = await fetch(this.base + '/chat/' + route, post({
+      model: this.model,
+      messages,
+      ...(tools.length ? { tools } : {}),
+      reasoning_effort: 'off',
+      skip_thinking: true,
+      ...options,
+    }, {
+      signal, redirect: 'error',
+      headers: { 'x-lloom-request-class': 'foreground', 'x-sparklive-bank': '0' },
+    }))
     if (!response.ok) {
       await response.body?.cancel()
       throw new Error('Model HTTP ' + response.status)
@@ -54,41 +49,15 @@ export class LocalModel {
       ...options,
     })
     const calls = new Map()
-    let buffer = '',
-      size = 0
-    for await (const chunk of r.body.pipeThrough(new TextDecoderStream())) {
-      if ((size += chunk.length) > 512000) throw new Error('Response too large')
-      buffer += chunk
-      const lines = buffer.split('\n')
-      buffer = lines.pop()
-      for (const line of lines) {
-        if (!line.startsWith('data:')) continue
-        const data = line.slice(5).trim()
-        if (data === '[DONE]') return [...calls.values()]
-        const packet = JSON.parse(data)
-        if (packet.error) throw new Error('Model error')
-        const delta = packet.choices?.[0]?.delta
-        if (typeof delta?.content === 'string' && !calls.size) speak(delta.content)
-        for (const part of delta?.tool_calls || []) {
-          const index = part.index ?? 0
-          if (!Number.isInteger(index) || index < 0 || index >= 4) throw new Error('Excess tool calls')
-          const call = calls.get(index) ?? {
-            id: '',
-            type: 'function',
-            function: { name: '', arguments: '' },
-          }
-          call.id += part.id ?? ''
-          call.function.name += part.function?.name ?? ''
-          call.function.arguments += part.function?.arguments ?? ''
-          if (
-            call.function.arguments.length > 8192 ||
-            call.function.name.length > 80 ||
-            call.id.length > 128
-          )
-            throw new Error('Oversized call')
-          if (index === 0 && part.function?.name) onFunction?.(call.function.name)
-          calls.set(index, call)
-        }
+    for await (const { done, payload, delta } of chatEvents(r, signal, { maxChars: 512000 })) {
+      if (done) return toolMessages(calls)
+      if (payload.error) throw new Error('Model error')
+      if (typeof delta?.content === 'string' && !calls.size) speak(delta.content)
+      for (const part of delta?.tool_calls || []) {
+        const event = mergeToolDelta(calls, part, {
+          fragmentIds: true, maxCalls: 4, maxArgs: 8192, maxName: 80, maxId: 128,
+        })
+        if (event.index === 0 && event.nameDelta) onFunction?.(event.name)
       }
     }
     throw new Error('Incomplete model response')

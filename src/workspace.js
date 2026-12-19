@@ -1,48 +1,22 @@
+import { collectProcess } from '../packages/runtime-core/tools.js'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 
-export function run(program, args, { input = '', signal, timeout = 15000, max = 1024 * 1024 } = {}) {
+export async function run(program, args, { input = '', signal, timeout = 15000, max = 1024 * 1024 } = {}) {
   signal?.throwIfAborted()
-  return new Promise((resolve, reject) => {
-    const proc = spawn(program, args, {
-      env: { PATH: process.env.PATH, HOME: process.env.HOME },
-      stdio: 'pipe',
-    })
-    const out = [],
-      err = []
-    let size = 0,
-      failure
-    const abort = () => {
-      failure = 'Execution stopped'
-      proc.kill('SIGKILL')
-    }
-    const timer = setTimeout(abort, timeout)
-    signal?.addEventListener('abort', abort, { once: true })
-    for (const [s, parts] of [
-      [proc.stdout, out],
-      [proc.stderr, err],
-    ])
-      s.on('data', (chunk) => {
-        if ((size += chunk.length) > max) {
-          abort()
-          failure = 'Output exceeds limit'
-          return
-        }
-        parts.push(chunk)
-      })
-    proc.stdin.on('error', () => {})
-    proc.stdin.end(input)
-    proc.on('error', () => {
-      failure = 'Executor unavailable'
-    })
-    proc.on('close', (exit) => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', abort)
-      if (failure) reject(new Error(failure))
-      else
-        resolve({ exit, output: Buffer.concat(out), errorText: Buffer.concat(err).toString().slice(-1800) })
-    })
+  const proc = spawn(program, args, {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME },
+    stdio: 'pipe',
   })
+  const task = collectProcess(proc, {
+    signal, timeoutMs: timeout, maxBytes: max, stop: child => child.kill('SIGKILL'),
+  })
+  proc.stdin.on('error', () => {})
+  proc.stdin.end(input)
+  const { code, stdout, stderr, error, stopped } = await task
+  if (error) throw Error('Executor unavailable')
+  if (stopped) throw Error(stopped === 'overflow' ? 'Output exceeds limit' : 'Execution stopped')
+  return { exit: code, output: stdout, errorText: stderr.toString().slice(-1800) }
 }
 
 // Untrusted programs never run in the host shell. This session gets a memory-only

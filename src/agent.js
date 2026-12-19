@@ -1,3 +1,4 @@
+import { rounds as agentRounds, toolSteps } from '../packages/runtime-core/turn.js'
 import { monthlyFact } from './research.js'
 import { randomBytes } from 'node:crypto'
 import { Memory, memoryCommand, namespace } from './memory.js'
@@ -250,7 +251,7 @@ export class Agent {
         const rounds = this.host ? 7 : 4
         let discover = false
         let restricted = false
-        steps: for (let round = 0; round < rounds; round++) {
+        steps: for (const round of agentRounds({ limit: rounds, signal: deadline })) {
           const available = [...this.tools, ...(this.host?.schemas(text, discover) || [])]
           // A request to sample an existing asset never needs a new image.
           const eligible = editing
@@ -327,8 +328,7 @@ export class Agent {
           budget -= calls.length
           for (const [i, c] of calls.entries()) c.id ||= 'step_' + round + '_' + i
           messages.push({ role: 'assistant', content: answer.slice(start) || null, tool_calls: calls })
-          for (const call of calls) {
-            deadline.throwIfAborted()
+          for (const [, call] of toolSteps(calls, deadline)) {
             const name = tools.some((t) => t.function.name === call.function.name)
               ? call.function.name
               : 'unknown'

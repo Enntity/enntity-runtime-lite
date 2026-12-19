@@ -1,10 +1,14 @@
 #!/usr/bin/env node
+import { admit, contract, jobUpdate, loadBinding, TurnLedger } from '../packages/runtime-core/call.js'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
 import { ToolHost } from './host.js'
 import { Agent, Memory, LocalModel } from './agent.js'
 
 process.umask(0o077)
+const registration = loadBinding(process.env.ENNTITY_CALL_BINDING, 'lite')
+let negotiated = false
+const ledger = new TurnLedger()
 const model = new LocalModel(process.env.LITE_MODEL_BASE, process.env.LITE_MODEL)
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n')
 let presentation, sessionId, agent, boundProfile, active, warming, host, binding, trusted
@@ -17,15 +21,15 @@ function open(profile) {
 function update(turnId, { text, tool, action, speechComplete, toolOpening }) {
   const update = {
     sessionUpdate: tool ? 'tool_call_update' : 'agent_message_chunk',
-    _meta: { 'enntity/turnId': turnId },
+    _meta: { [contract.turn]: turnId },
   }
   if (toolOpening) update._meta['enntity/toolOpening'] = toolOpening
-  if (speechComplete) update._meta['enntity/speechComplete'] = true
-  else if (action) update._meta['enntity/avatarAction'] = action
+  if (speechComplete) update._meta[contract.speech] = true
+  else if (action) update._meta[contract.action] = action
   else if (tool) {
     update.toolCallId = randomUUID()
     update.status = tool.ok ? 'completed' : 'failed'
-    update._meta['enntity/liteTool'] = tool
+    update._meta[negotiated ? contract.tool : 'enntity/liteTool'] = tool
   } else update.content = { type: 'text', text }
   send({ method: 'session/update', params: { sessionId, update } })
 }
@@ -37,6 +41,10 @@ async function handle({ id, method, params = {} }) {
   const meta = params._meta || {}
   if (method === 'initialize' && !presentation) {
     const avatar = meta['enntity/presentation']?.avatar || {}
+    if (!registration && (params.clientInfo?.name === 'sparklive' || params.clientCapabilities?.[contract.hello]))
+      throw new Error('SparkLive requires a trusted registration')
+    const hello = admit(registration, meta, 'lite', registration?.subject)
+    negotiated = !!registration || params.clientCapabilities?.['enntity/call'] === 1
     presentation = {
       name: String(avatar.displayName || 'Assistant')
         .replace(/[\r\n]/g, ' ')
@@ -49,11 +57,12 @@ async function handle({ id, method, params = {} }) {
     }
     return reply({
       protocolVersion: 1,
-      agentInfo: { name: 'enntity-runtime-lite', version: '0.4.1' },
+      agentInfo: { name: 'enntity-runtime-lite', version: '0.5.0-rc.1' },
       _meta: {
         'enntity/entityName': presentation.name,
-        'enntity/entityId': presentation.avatar,
-        'enntity/runtimeRelease': 'lite-0.4.1',
+        'enntity/entityId': registration?.subject || presentation.avatar,
+        [contract.hello]: hello,
+        'enntity/runtimeRelease': 'lite-0.5.0-rc.1',
         'enntity/clientApi': {
           version: 1,
           features: {
@@ -72,9 +81,9 @@ async function handle({ id, method, params = {} }) {
     return reply({ sessionId })
   }
   if (!sessionId || params.sessionId !== sessionId) throw new Error('Invalid session')
-  const turnId = meta['enntity/turnId']
+  const turnId = meta[contract.turn]
   if (method === 'session/cancel' || method === 'session/commit') {
-    if (active && (turnId === active.id || (turnId == null && method === 'session/cancel'))) {
+    if (active && (ledger.matches(turnId) || (!registration && turnId == null && method === 'session/cancel'))) {
       if (method === 'session/cancel') active.controller.abort()
       else active.gate.resolve()
     }
@@ -86,7 +95,7 @@ async function handle({ id, method, params = {} }) {
       binding = ToolHost.open(model, (job) =>
         send({
           method: 'session/update',
-          params: { sessionId, update: { sessionUpdate: 'lite_job', job } },
+          params: { sessionId, update: negotiated ? jobUpdate(job) : { sessionUpdate: 'lite_job', job } },
         }),
       )
       host = await binding
@@ -97,7 +106,8 @@ async function handle({ id, method, params = {} }) {
   }
   if (host && method === 'session/cancel_job') return reply({ ok: host.cancel() })
   if (host && method === 'session/spoken') {
-    if (host.awaiting === params.data.id) {
+    if (!host.awaiting || host.awaiting !== params.data?.id) return reply({ ok: false })
+    {
       host.awaiting = null
       const last = agent.history.at(-1)
       if (last?.role === 'assistant') last.content += ' ' + host.summary.message
@@ -159,12 +169,14 @@ async function handle({ id, method, params = {} }) {
     boundProfile = profile
   }
   if (boundProfile !== profile) throw new Error('Profile changed')
-  const draft = meta['enntity/draft'] === true
+  const draft = meta[contract.draft] === true
   if (draft && (typeof turnId !== 'string' || !turnId)) throw new Error('Missing draft id')
+  const requestId = turnId ?? (registration ? null : randomUUID())
+  ledger.begin(requestId)
   const controller = new AbortController()
   const gate = Promise.withResolvers()
   if (!draft) gate.resolve()
-  const turn = (active = { id: turnId || randomUUID(), controller, gate })
+  const turn = (active = { id: requestId, controller, gate })
   turn.finished = agent
     .turn({
       text,
@@ -187,6 +199,7 @@ async function handle({ id, method, params = {} }) {
       },
     )
     .finally(() => {
+      ledger.end(requestId)
       active = undefined
     })
 }

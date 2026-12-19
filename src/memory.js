@@ -44,7 +44,18 @@ export class Memory {
   constructor(path = ':memory:') {
     this.persistent = path !== ':memory:'
     this.db = new DatabaseSync(path)
-    if (this.persistent) chmodSync(path, 0o600)
+    if (this.persistent) {
+      // Existing caller notebooks are the only accepted unmarked SQLite files.
+      try {
+        const { application_id: app } = this.db.prepare('PRAGMA application_id').get()
+        const tables = this.db.prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all()
+        const cols = this.db.prepare('PRAGMA table_info(notes)').all().map(c => c.name).join(',')
+        if ((app && app !== 0x4c495445) || tables.some(t => t.name !== 'notes')
+          || (tables.length && cols !== 'id,scope,key,fact,saved_at,source')) throw Error('Invalid caller notebook')
+        chmodSync(path, 0o600)
+        if (!app) this.db.exec('PRAGMA application_id=0x4c495445')
+      } catch (err) { this.db.close(); throw err }
+    }
     this.db.exec(
       'PRAGMA secure_delete = ON; PRAGMA busy_timeout = 1000;' +
         'CREATE TABLE IF NOT EXISTS notes (' +

@@ -1,3 +1,5 @@
+import { tool, checkedArgs, describeFile, discover } from '../packages/runtime-core/tools.js'
+import { jobScope } from '../packages/runtime-core/turn.js'
 import { randomUUID } from 'node:crypto'
 import { Workspace, run } from './workspace.js'
 import { Services, publicUrl } from './services.js'
@@ -40,16 +42,6 @@ function mentionsYear(answer, year) {
 
 const str = { type: 'string' }
 const say = { ...str, description: 'Very short natural opening line while you work, without a result yet.' }
-function tool(name, description, properties = {}, required = []) {
-  return {
-    type: 'function',
-    function: {
-      name,
-      description,
-      parameters: { type: 'object', properties, required, additionalProperties: false },
-    },
-  }
-}
 const catalog = [
   tool(
     'research',
@@ -120,24 +112,12 @@ const catalog = [
   }),
 ]
 const long = new Set(['research', 'generate_image', 'chart', 'restyle_chart'])
-const mime = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  csv: 'text/csv',
-  pdf: 'application/pdf',
-  md: 'text/plain',
-  txt: 'text/plain',
-  json: 'application/json',
-  py: 'text/plain',
-  js: 'text/plain',
-}
+const limits = Object.fromEntries('png jpg jpeg csv pdf md txt json py js'.split(' ').map(k => [k, 3900000]))
 export function artifact(path, bytes) {
-  const name = path.split('/').pop()
-  const type = mime[name.split('.').pop().toLowerCase()]
-  if (!type || !/^[-\w .]{1,120}$/.test(name) || bytes.length > 3900000)
+  const file = describeFile(path, limits)
+  if (!file || !/^[-\w .]{1,120}$/.test(file.name) || bytes.length > file.maxBytes)
     throw Error('Unsupported attachment')
-  return { name, mime: type, b64: bytes.toString('base64') }
+  return { name: file.name, mime: file.mimeType, b64: bytes.toString('base64') }
 }
 
 export class ToolHost {
@@ -272,12 +252,15 @@ export class ToolHost {
     if (!schema) return { error: 'Not enabled' }
     try {
       signal.throwIfAborted()
-      const args = JSON.parse(raw || '{}')
-      if (!args || schema.parameters.required.some((k) => typeof args[k] !== 'string' || !args[k].trim()))
-        return { error: 'Invalid arguments' }
+      let args
+      try { args = checkedArgs(raw || '{}', schema.parameters) }
+      catch { return { error: 'Invalid arguments' } }
       if (name === 'generate_image' && editReference && args.reference !== editReference)
         return { error: 'Use the displayed image as the reference for this edit.' }
-      if (name === 'find_tools') return { discover: true, names: this.catalog.map((t) => t.function.name) }
+      if (name === 'find_tools') {
+        const { found, remaining } = discover(this.schemas('', true), args)
+        return { discover: true, names: [...found.map(t => t.function.name), ...remaining] }
+      }
       if (name === 'cancel_job') return { cancelled: this.cancel() }
       if (name === 'inspect_result') {
         const result = this.results.get(args.id)
@@ -363,12 +346,9 @@ export class ToolHost {
   }
   start(name, args, caller) {
     this.displayed = false
-    const ctrl = new AbortController()
-    const signal = AbortSignal.any([
-      ctrl.signal,
-      AbortSignal.timeout(name === 'generate_image' ? 95000 : 55000),
-      this.controller.signal,
-    ])
+    const { controller: ctrl, signal, dispose } = jobScope(
+      name === 'generate_image' ? 95000 : 55000, this.controller.signal,
+    )
     const id = randomUUID()
     const job = (this.job = { ctrl, id })
     const progress = (label, count) => {
@@ -425,6 +405,7 @@ export class ToolHost {
         }
       })
       .finally(() => {
+        dispose()
         if (this.job === job) this.job = null
       })
   }
