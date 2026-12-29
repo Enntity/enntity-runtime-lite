@@ -172,7 +172,7 @@ test('who talks on while she writes down what to draw still gets the drawing', a
           stop.throwIfAborted()
         }
         asked.push(messages)
-        say(asked.length === 1 ? 't in a hat"}' : asked.length === 2 ? '<svg></svg>' : 'That hat.')
+        say(asked.length === 1 ? '"Sure.","name":"cat","description":"A cat in a hat' + ' and boots'.repeat(300) + '"}' /* she runs on */ : asked.length === 2 ? '<svg></svg>' : 'That hat.')
         return []
       },
     }
@@ -180,16 +180,17 @@ test('who talks on while she writes down what to draw still gets the drawing', a
     const agent = new Agent({ model, host, canvas: true })
     await assert.rejects(agent.turn({ text: 'Draw me a cat.', signal: cut.signal, emit() {} }))
     if (late) agent.heard(heard)
-    const stage = host.job?.stage
+    const stage = host.job?.stage, state = agent.cut.did?.[0].ok
     await host.job?.promise
     agent.memory.close()
-    return { up, asked, agent, stage }
+    return { up, asked, agent, stage, state }
   }
-  const { up, asked, agent, stage } = await cutOff('Sure, drawing')
+  const { up, asked, agent, stage, state } = await cutOff('Sure, drawing')
   assert.equal(stage, 'Drawing') // at once: what they say next finds it under way
-  assert.equal(asked[0].at(-1).content, raw) // she goes on from where she was
+  assert.equal(JSON.parse(asked[0].at(-2).content).begun, raw)
   assert.match(asked[1].at(-1).content, /A cat in a hat/)
   assert.deepEqual(up.at(-1), { op: 'show', id: 'cat', kind: 'html', title: 'cat', text: '<svg></svg>' })
+  assert.equal(state, 'under way') // begun is not done: "here it is" would be about an empty screen
   assert.deepEqual(agent.cut.did.map(c => [c.function.name, c.ok]), [['draw', true]])
   assert.equal((await cutOff('Sure', 'draw', true)).stage, 'Drawing') // how much they heard may be known only later
   // Before they have heard a word of it, they are still asking.

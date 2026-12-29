@@ -1,6 +1,6 @@
 {
   "name": "@enntity/runtime-lite",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Turn-driven voice agent with local tools, opt-in memory and an ACP stdio interface",
   "type": "module",
   "engines": {

@@ -2,7 +2,7 @@
 
 A small, local voice agent for a user-initiated conversation. Lite speaks a subset of the Agent Client Protocol (ACP) over stdio. It follows the Runtime pattern of a model requesting tools, receiving their results and continuing the answer. This is a standalone implementation with no dependency on the full Runtime or an entity's private state.
 
-**Status** · 1.0.1, for a trusted single-user host. Node.js 22.13 or later with built-in SQLite. The Node runtime uses built-ins. Optional workspace tools use a separate container. Model, speech recognition, voice and video are supplied separately.
+**Status** · 1.0.2, for a trusted single-user host. Node.js 22.13 or later with built-in SQLite. The Node runtime uses built-ins. Optional workspace tools use a separate container. Model, speech recognition, voice and video are supplied separately.
 
 ## Registered calls and shared core
 

@@ -498,7 +498,16 @@ export class Agent {
     if (!heard || !owed) return
     delete this.cut.owed
     if (this.host?.carryOn(owed.name, owed.raw, owed.talk, owed.text))
-      this.cut.did = [...did, { id: 'did_' + did.length, type: 'function', function: { name: owed.name, arguments: JSON.stringify(unfinished(owed.raw) || {}) }, ok: true }]
+      this.cut.did = [...did, { id: 'did_' + did.length, type: 'function', function: { name: owed.name, arguments: JSON.stringify(unfinished(owed.raw) || {}) } }]
+    else return
+    this.underWay(this.cut.did.at(-1))
+  }
+
+  // What takes a while is not done because it has begun: told that it was, she says "here it is" to an empty screen.
+  underWay(call) {
+    const { job } = this.host
+    call.ok = 'under way'
+    job?.promise.then(() => { call.ok = !!job.made })
   }
 
   // Everything of the next turn up to the caller's words, so that only those are left to read.
@@ -748,6 +757,7 @@ export class Agent {
             || (name === 'workspace_files' && (result.text || result.excerpt)))) restricted = true
           if (result.started) {
             started = true
+            this.underWay(did.at(-1))
             if (!answer && result.comment?.trim() && result.comment.length <= 140) speak(result.comment.trim(), name)
             emit({ tool: { name, ok: true, stage: 'started' } })
             continue
