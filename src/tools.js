@@ -1,10 +1,6 @@
 import { randomInt } from 'node:crypto'
 
-import { checkedArgs, tool } from '../packages/runtime-core/tools.js'
-
-function define(name, description, properties, run) {
-  return { schema: tool(name, description, properties, Object.keys(properties)), run }
-}
+import { avatarTools, define, use } from '../packages/runtime-core/avatar.js'
 
 const number = { type: 'number', minimum: -1e12, maximum: 1e12 }
 const operations = new Map([
@@ -74,17 +70,28 @@ const registry = [
   ),
 ]
 
-export function schemas(display) {
-  return registry.filter((t) => display || t.schema.function.name !== 'show_palette').map((t) => t.schema)
+const mirror = define(
+  'see_yourself',
+  'See yourself as the caller sees you right now: your face, hair, clothes and surroundings. Look before you describe any of them.',
+  {},
+  () => ({ look: true }),
+)
+
+// What can be read already of arguments that are still being written.
+export function unfinished(raw) {
+  const sure = raw.replace(/\\(u[0-9a-f]{0,3})?$/i, '')
+  for (const end of ['', '}', '"}']) try { return JSON.parse(sure + end) } catch {}
 }
 
-export function execute(call, recall, display) {
-  const tool = registry.find((t) => t.schema.function.name === call.name)
-  if (!tool || (!display && call.name === 'show_palette')) return { error: 'Unavailable tool' }
-  try {
-    const input = checkedArgs(call.arguments, tool.schema.function.parameters)
-    return tool.run(input, recall)
-  } catch {
-    return { error: 'Invalid arguments or result' }
-  }
+const offered = (has) => [
+  ...registry.filter(({ schema: { function: { name } } }) => name === 'show_palette' ? has.display : !(name === 'calculate' && has.thinks)),
+  ...(has.look ? [mirror] : []),
+  ...avatarTools(has),
+]
+
+export const schemas = (has) => offered(has).map((t) => t.schema)
+
+export function execute(call, has) {
+  const tool = offered(has).find((t) => t.schema.function.name === call.name)
+  return tool ? use(tool, call.arguments, has.recall) : { error: 'Unavailable tool' }
 }

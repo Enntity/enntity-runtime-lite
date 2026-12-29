@@ -3,6 +3,7 @@ import csv
 from base64 import b64decode
 import json
 import math
+import textwrap
 from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
@@ -18,7 +19,8 @@ ink, muted, ground = "#f1f5fa", "#adbacc", "#102129"
 plt.rcParams.update({"font.family":"DejaVu Sans", "font.size":14, "text.color":ink, "axes.labelcolor":ink,
                      "xtick.color":muted,"ytick.color":muted, "axes.facecolor":ground, "figure.facecolor":ground})
 fig = plt.figure(figsize=(8.2, 6.05), dpi=150)
-fig.text(.067,.91,data["title"][:42],fontweight="bold",size=20 if len(data["title"])<34 else 17)
+title=textwrap.shorten(data["title"],64,placeholder="…")
+fig.text(.067,.91,title,fontweight="bold",size=20 if len(title)<34 else 17 if len(title)<50 else 14)
 fig.text(.068,.847,data["unit"][:62],color=muted,size=13)
 ax=fig.add_axes([.10,.155,.85,.48])
 totals=[]

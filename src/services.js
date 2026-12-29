@@ -1,7 +1,7 @@
 import { webUrl, searchError } from '../packages/runtime-core/tools.js'
 import { deadline, imageRequest, inlineImage, mediaRequest, post, webRequest } from '../packages/runtime-core/providers.js'
 import { setTimeout as pause } from 'node:timers/promises'
-import { readPublic, searchPublic } from './public-web.js'
+import { previewPublic, readPublic, searchPublic } from './public-web.js'
 import { readFileSync } from 'node:fs'
 import { lookup } from 'node:dns/promises'
 import { isIP, BlockList } from 'node:net'
@@ -75,7 +75,7 @@ export class Services {
     ).catch(() => null)
     if (!result?.value?.length) throw Error('Search unavailable')
     return (result.value || [])
-      .filter((x) => /^https?:\/\//.test(x.url))
+      .filter((x) => /^https?:\/\//.test(x.url) && URL.canParse(x.url))
       .map((x) => ({ title: x.title?.slice(0, 170), url: x.url, snippet: x.snippet?.slice(0, 350) }))
   }
   async read(url, signal) {
@@ -101,6 +101,9 @@ export class Services {
       local.abort()
     }
   }
+  preview(url, signal) {
+    return previewPublic(url, signal)
+  }
   async image(prompt, reference, signal) {
     const { path, body } = imageRequest({
       model: 'qwen-image-2.1-turbo', prompt, size: '512x512', count: 1,
@@ -113,5 +116,14 @@ export class Services {
       ? data : inlineImage(JSON.parse(data.toString()))?.data
     if (!bytes || bytes.length < 100) throw Error('No generated image')
     return bytes
+  }
+  async video(prompt, reference, signal) {
+    const { data } = await mediaRequest(this.engine + '/videos/generations', post({
+      prompt, duration: 4, steps: 4, no_ref: !reference, response_format: 'b64_json', // they are waiting for it
+      ...(reference ? { image_b64: reference.toString('base64') } : {}),
+    }, { redirect: 'error', signal: deadline(signal, 90000) }), { maxBytes: 12000000 })
+    const film = JSON.parse(data.toString()).data?.[0]?.b64_json
+    if (!film) throw Error('No clip')
+    return Buffer.from(film, 'base64')
   }
 }

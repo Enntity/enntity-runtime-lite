@@ -2,7 +2,7 @@ import { collectProcess } from '../packages/runtime-core/tools.js'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 
-export async function run(program, args, { input = '', signal, timeout = 15000, max = 1024 * 1024 } = {}) {
+export async function run(program, args, { input = '', signal, timeout = 15000, max = 1024 * 1024, seen } = {}) {
   signal?.throwIfAborted()
   const proc = spawn(program, args, {
     env: { PATH: process.env.PATH, HOME: process.env.HOME },
@@ -11,6 +11,11 @@ export async function run(program, args, { input = '', signal, timeout = 15000, 
   const task = collectProcess(proc, {
     signal, timeoutMs: timeout, maxBytes: max, stop: child => child.kill('SIGKILL'),
   })
+  // What it prints, as it prints it. A letter may come in two pieces.
+  if (seen) for (const stream of [proc.stdout, proc.stderr]) {
+    const letters = new TextDecoder()
+    stream.on('data', part => seen(letters.decode(part, { stream: true })))
+  }
   proc.stdin.on('error', () => {})
   proc.stdin.end(input)
   const { code, stdout, stderr, error, stopped } = await task
@@ -47,6 +52,7 @@ export class Workspace {
           '--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=96m,mode=1777',
           '--tmpfs=/work:rw,nosuid,nodev,size=128m,mode=1777',
           '--workdir=/work',
+          '--env=PYTHONUNBUFFERED=1',
           '--cpus=1',
           '--pids-limit=48',
           '--memory=512m',
@@ -63,15 +69,20 @@ export class Workspace {
     try {
       return await run('docker', ['exec', '-i', this.name, ...args], options)
     } catch (e) {
-      await this.close()
+      // Stopping the client leaves the command running. What cannot be ended alone takes the container with it.
+      const ended = await run('docker', ['exec', this.name, 'sh', '-c', 'kill -9 -"$(cat /tmp/.command)"; r=$?; rm -f /tmp/.command; exit $r'],
+        { timeout: 4000 }).catch(() => {})
+      if (ended?.exit !== 0) await this.close()
       throw e
     }
   }
-  async shell(command, signal) {
+  async shell(command, signal, seen) {
     if (typeof command !== 'string' || !command.trim() || command.length > 12000)
       throw Error('Invalid command')
-    const r = await this.exec(['timeout', '-k', '1', '12', 'sh', '-c', command], {
+    // timeout begins a group of its own, under the number this shell has: what ends with it.
+    const r = await this.exec(['sh', '-c', 'echo $$ > /tmp/.command; exec timeout -k 1 12 sh -c "$1"', 'sh', command], {
       signal,
+      seen,
       max: 128 * 1024,
     })
     return {

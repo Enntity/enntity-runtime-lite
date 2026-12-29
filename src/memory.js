@@ -1,22 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { chmodSync } from 'node:fs'
-
-const normalize = (s) =>
-  s
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-const common = new Set(
-  'the and was this that what how are for with you they have from did about'.split(' '),
-)
-const words = (s) =>
-  new Set(
-    normalize(s)
-      .split(' ')
-      .filter((w) => w.length > 2 && !common.has(w)),
-  )
+import { kinship, normalize, words } from './conversation.js'
 
 // Hosts provide a high-entropy, opaque profile. Neither the token nor chat logs go on disk.
 export function namespace(avatar, profile) {
@@ -24,20 +9,6 @@ export function namespace(avatar, profile) {
   return createHash('sha256')
     .update(JSON.stringify([avatar, profile]))
     .digest('hex')
-}
-
-export function memoryCommand(text, name) {
-  let body = text
-    .trim()
-    .replace(/[.!]+$/, '')
-    .trim()
-  if (body.toLowerCase().startsWith(name.toLowerCase() + ',')) body = body.slice(name.length + 1).trim()
-  if (/^(forget (everything|all my notes)|clear my (saved )?notes)$/i.test(body)) return { op: 'clear' }
-  const m = /^(?:please )?(remember|forget) (?:that )?(.+)$/i.exec(body)
-  if (!m || /\?$/.test(body) || /^(when|how|what|which|where|who|why|if|to)\b/i.test(m[2])) return
-  const fact = m[2].trim()
-  if (!normalize(fact) || fact.length > 300 || /[\r\n]/.test(fact)) return { op: 'invalid' }
-  return { op: m[1].toLowerCase(), fact }
 }
 
 export class Memory {
@@ -71,23 +42,15 @@ export class Memory {
       .prepare('SELECT fact,saved_at,source FROM notes WHERE scope=? ORDER BY id DESC')
       .all(scope)
   }
-  recall(scope, query, { relevantOnly = false } = {}) {
-    const keys = words(query)
-    return this.list(scope)
-      .map(({ fact }) => {
-        const terms = words(fact)
-        return { fact, score: [...keys].filter((k) => terms.has(k)).length }
-      })
-      .filter((row) => !relevantOnly || row.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5)
-      .map((row) => row.fact)
+  // A handful, the ones closest to what is said first, then the newest.
+  recall(scope, said) {
+    const facts = this.list(scope).map(({ fact }) => fact), scores = kinship(said, facts.map(words))
+    return facts.map((fact, i) => [fact, scores[i]]).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([fact]) => fact)
   }
   apply(scope, { op, fact }) {
     if (op === 'clear') return this.db.prepare('DELETE FROM notes WHERE scope=?').run(scope).changes
     if (op === 'forget')
-      return this.db.prepare('DELETE FROM notes WHERE scope=? AND key=?').run(scope, normalize(fact))
-        .changes
+      return this.db.prepare('DELETE FROM notes WHERE scope=? AND fact=?').run(scope, fact).changes
     if (op !== 'remember') throw new Error('Unsupported operation')
     this.db.exec('BEGIN IMMEDIATE')
     try {
