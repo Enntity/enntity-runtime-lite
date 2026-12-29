@@ -489,6 +489,16 @@ export class Agent {
       this.cut = { text: user.content, did: reply.did, tone: reply.tone, lull: user.lull }
     }
     this.cut.heard = text
+    this.carryOn()
+  }
+
+  // Told that she does it, they talked on while she still wrote down what exactly. It is done all the same.
+  carryOn() {
+    const { heard, owed, did = [] } = this.cut
+    if (!heard || !owed) return
+    delete this.cut.owed
+    if (this.host?.carryOn(owed.name, owed.raw, owed.talk, owed.text))
+      this.cut.did = [...did, { id: 'did_' + did.length, type: 'function', function: { name: owed.name, arguments: JSON.stringify(unfinished(owed.raw) || {}) }, ok: true }]
   }
 
   // Everything of the next turn up to the caller's words, so that only those are left to read.
@@ -551,7 +561,7 @@ export class Agent {
     if (this.busy) throw new Error('Session busy')
     this.busy = true
     let committed = false
-    let tone
+    let tone, writing, answer = '', started = false
     const did = [], { cut } = this, before = this.cutOff(), oneBreath = cut && !before.length
     if (oneBreath) lull = undefined // what they said and got no answer to comes first
     const asked = lull ? quiet(lull) : oneBreath ? (cut.text + '\n' + text).trim() : text
@@ -590,7 +600,7 @@ export class Agent {
       if (this.canvas) this.canvas = new Map(canvas?.items.map(({ id, kind }) => [id, kind]))
       if (lull && !await this.free(lull, deadline)) return
       const messages = this.prompt(text, scene, canvas, learned, lull, picture)
-      let answer = '', previous = '', opened = false, started = false, written = ''
+      let previous = '', opened = false, written = ''
       // A draft that was not needed often answered most of these words. This one keeps as much of it as still fits.
       const began = this.began
       const speak = (value, toolOpening) => {
@@ -612,6 +622,7 @@ export class Agent {
         const start = answer.length
         const stream = continuation(previous, speak)
         const prepare = (name, raw) => {
+          writing = { name, raw }
           if (committed && tools.some(t => t.function.name === name)) this.host?.typing?.(name, raw)
           // The caller watches her write, a line at a time.
           if (name === 'canvas' && this.canvas && committed && raw.endsWith('\\n') && raw !== written) {
@@ -704,6 +715,7 @@ export class Agent {
             : this.tools.some(t => t.function.name === name)
               ? this.use(call.function)
               : await this.host.call(call.function, deadline, text)
+          writing = undefined
           const same = how && await this.meant(action.name, how, asked, deadline)
           if (same) {
             this.moves.delete(action.name)
@@ -767,8 +779,10 @@ export class Agent {
     } catch (error) {
       if (committed && signal.aborted && (lull ? this.cutAt : asked)) {
         settle()
+        const talk = [...this.history.slice(-6).map(({ role, content }) => ({ role, content })), { role: 'user', content: asked }, { role: 'assistant', content: answer }]
         // Who goes on before hearing a word is not done asking.
-        this.cut = { text: asked.slice(-4096), heard: this.cutAt, lull, ...(tone && { tone }), ...(did.length ? { did } : {}), open: !this.cutAt && !did.length }
+        this.cut = { text: asked.slice(-4096), heard: this.cutAt, lull, ...(tone && { tone }), ...(did.length ? { did } : {}), open: !this.cutAt && !did.length, ...(writing && !started && { owed: { ...writing, talk, text } }) }
+        this.carryOn()
       }
       if (committed && asked && !lull && !this.cut?.open) this.note(asked, earlier)
       throw error

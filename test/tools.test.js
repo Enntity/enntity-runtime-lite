@@ -159,6 +159,43 @@ test('conversational lane remains live, abort discards late results', async () =
     ['progress', 'cancelled'],
   )
 })
+test('who talks on while she writes down what to draw still gets the drawing', async () => {
+  const raw = '{"comment":"Sure, drawing it.","name":"cat","description":"A ca'
+  const cutOff = async (heard, name = 'draw', late) => {
+    const up = [], asked = [], cut = new AbortController()
+    const model = {
+      complete: async (messages, tools, stop, say, options, prepare) => {
+        if (prepare) {
+          prepare(name, raw)
+          setImmediate(() => { if (!late) agent.heard(heard); cut.abort() })
+          await new Promise(resolve => stop.addEventListener('abort', resolve, { once: true }))
+          stop.throwIfAborted()
+        }
+        asked.push(messages)
+        say(asked.length === 1 ? 't in a hat"}' : asked.length === 2 ? '<svg></svg>' : 'That hat.')
+        return []
+      },
+    }
+    const host = new ToolHost({ model, space: {}, canvas: command => up.push(command), notify() {} })
+    const agent = new Agent({ model, host, canvas: true })
+    await assert.rejects(agent.turn({ text: 'Draw me a cat.', signal: cut.signal, emit() {} }))
+    if (late) agent.heard(heard)
+    const stage = host.job?.stage
+    await host.job?.promise
+    agent.memory.close()
+    return { up, asked, agent, stage }
+  }
+  const { up, asked, agent, stage } = await cutOff('Sure, drawing')
+  assert.equal(stage, 'Drawing') // at once: what they say next finds it under way
+  assert.equal(asked[0].at(-1).content, raw) // she goes on from where she was
+  assert.match(asked[1].at(-1).content, /A cat in a hat/)
+  assert.deepEqual(up.at(-1), { op: 'show', id: 'cat', kind: 'html', title: 'cat', text: '<svg></svg>' })
+  assert.deepEqual(agent.cut.did.map(c => [c.function.name, c.ok]), [['draw', true]])
+  assert.equal((await cutOff('Sure', 'draw', true)).stage, 'Drawing') // how much they heard may be known only later
+  // Before they have heard a word of it, they are still asking.
+  assert.deepEqual((await cutOff('')).asked, [])
+  assert.deepEqual((await cutOff('Sure', 'workspace_shell')).asked, []) // and no command runs that was not written out
+})
 test('inspect original long output and status without rerunning', async () => {
   let ran = 0
   const host = new ToolHost({
